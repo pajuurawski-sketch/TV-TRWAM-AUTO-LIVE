@@ -1,23 +1,58 @@
 
   
-name: Build TV TRWAM APK
+name: Automatic TV TRWAM APK Builder
 
 on:
   push:
+    paths:
+      - 'TV_TRWAM_AUTO_LIVE_GITHUB_v*.zip'
+      - '.github/workflows/build-from-zip.yml'
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Download repository
         uses: actions/checkout@v4
 
-      - name: Unpack project ZIP
+      - name: Find newest ZIP version
+        id: version
+        shell: bash
         run: |
-          unzip -q TV_TRWAM_AUTO_LIVE_GITHUB_v2.zip -d unpacked
-          ls -la unpacked/TV_TRWAM_AUTO_LIVE
+          shopt -s nullglob
+          files=(TV_TRWAM_AUTO_LIVE_GITHUB_v*.zip)
+
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "ERROR: No project ZIP found!"
+            exit 1
+          fi
+
+          LATEST_ZIP=$(printf '%s\n' "${files[@]}" | sort -V | tail -n 1)
+          VERSION=$(echo "$LATEST_ZIP" | sed -E 's/.*_v([0-9]+)\.zip/\1/')
+
+          echo "Selected ZIP: $LATEST_ZIP"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "zip=$LATEST_ZIP" >> "$GITHUB_OUTPUT"
+
+      - name: Unpack newest project
+        run: |
+          mkdir -p unpacked
+          unzip -q "${{ steps.version.outputs.zip }}" -d unpacked
+
+          PROJECT_DIR=$(find unpacked -name settings.gradle.kts -printf '%h\n' | head -n 1)
+
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "ERROR: Android project not found in ZIP!"
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Project directory: $PROJECT_DIR"
 
       - name: Set up Java 17
         uses: actions/setup-java@v4
@@ -27,9 +62,16 @@ jobs:
 
       - name: Configure Android SDK
         run: |
-          echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> $GITHUB_ENV
-          echo "ANDROID_SDK_ROOT=/usr/local/lib/android/sdk" >> $GITHUB_ENV
+          echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
+
           SDKMANAGER=$(find /usr/local/lib/android/sdk/cmdline-tools -name sdkmanager -type f | sort | tail -n 1)
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "ERROR: Android SDK manager not found!"
+            exit 1
+          fi
+
           yes | "$SDKMANAGER" --licenses || true
           "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "platform-tools"
 
@@ -40,10 +82,12 @@ jobs:
 
       - name: Build APK
         run: |
-          gradle -p unpacked/TV_TRWAM_AUTO_LIVE assembleDebug
+          gradle -p "$PROJECT_DIR" assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: TV-TRWAM-APK
-          path: unpacked/TV_TRWAM_AUTO_LIVE/app/build/outputs/apk/debug/*.apk
+          name: TV-TRWAM-APK-v${{ steps.version.outputs.version }}
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 30
